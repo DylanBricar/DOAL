@@ -38,13 +38,20 @@ Then open **http://localhost:5082/** (auto-redirects to the UI)
 
 ### Windows Start menu launcher
 
-Copy `scripts/start-windows.ps1` beside `doal.exe` and point the Start menu
-shortcut to that copy. The launcher reads `DOAL_SECRET_TOKEN` from the user's
-environment, starts DOAL only if it is not already running, waits for the local
-UI on port 5082, and opens it in the default browser. It uses
+Place `scripts/start-windows.ps1`, `config.example.json`, and the `clients/`
+folder beside `doal.exe`. Point the Start menu shortcut to the installed copy
+of the script. Set `DOAL_SECRET_TOKEN` in the user environment before using the
+shortcut. The launcher starts DOAL only if it is not already running, waits for
+the local UI on port 5082, and opens it in the default browser. It uses
 `%LOCALAPPDATA%\DOAL` for `config.json`, clients, torrents, and startup logs.
-Set the user environment variable before using the shortcut. If startup fails,
-the launcher shows an error and writes `launcher-error.log` in that data directory.
+When `config.json` is missing, the launcher creates it from the shipped example
+and adds the default client profiles without overwriting existing files. With
+an existing config, it restores a missing client catalogue or the selected
+built-in profile from the shipped files. If startup fails, it shows an error
+and writes `launcher-error.log` when the data directory is writable.
+Overlapping launches are serialized. During a local update, a staged
+`doal.pending.exe` replaces `doal.exe` when the launcher starts DOAL after
+the existing process has exited.
 
 ### CLI flags
 
@@ -132,9 +139,9 @@ bandwidth and slot-count changes remain live.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enableSchedule` | bool | `false` | Seed only during configured hours |
-| `scheduleStartHour` | int | `22` | Hour to start seeding (0-23) |
-| `scheduleEndHour` | int | `7` | Hour to stop seeding (0-23) |
+| `enableSchedule` | bool | `false` | Set the simulated upload rate to zero outside the configured hours. Announces still run on their own intervals. |
+| `scheduleStartHour` | int | `22` | Start of the upload-rate window (0-23) |
+| `scheduleEndHour` | int | `7` | End of the upload-rate window (0-23) |
 
 ---
 
@@ -192,13 +199,22 @@ and locally bundled Lucide icons.
 
 - **Real-time speed graph** with organic variations
 - **Per-torrent stats** (speed, upload, seeders, leechers)
-- **Per-tracker stats** with pause/resume per tracker
+- **Declared trackers** with pause/resume for associated torrents. A torrent may
+  appear under multiple authorities. Only torrents with one authority contribute
+  to the displayed local volume. Tracker-side accounting is measured on the tracker.
+- **Touch navigation** between dashboard tabs by swiping horizontally on the
+  page content. Tabs also work with click, tap, and arrow keys.
 - **Pause/resume individual torrents**
 - **Drag & drop torrent upload**
 - **Dark/Light mode toggle**
 - **Desktop notifications**
 - **Auto-connect** (no login required by default)
-- **Persistent history** across page refreshes (sessionStorage)
+- **History controls** to keep or discard the journal on page reload. A separate
+  diagnostic JSON download includes status flags and counts while leaving out
+  identifiers, configuration and history text.
+- **Validated torrent imports** by file picker or drag and drop. DOAL checks
+  metainfo before registration and rejects duplicate info hashes and filenames
+  that already exist.
 
 ---
 

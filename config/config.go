@@ -31,8 +31,14 @@ const (
 	PeerResponseModeFakeData      = "FAKE_DATA"
 )
 
+// ErrRequiresStoppedEngine indicates a setting that cannot change during a session.
+var ErrRequiresStoppedEngine = errors.New("configuration change requires a stopped engine")
+var ErrConfigConflict = errors.New("configuration revision has changed")
+
 // Config holds all user-configurable settings for DOAL.
 type Config struct {
+	// Revision identifies the in-memory snapshot served to dashboard editors.
+	Revision                    string  `json:"-"`
 	MinUploadRate               int64   `json:"minUploadRate"`
 	MaxUploadRate               int64   `json:"maxUploadRate"`
 	SimultaneousSeed            int     `json:"simultaneousSeed"`

@@ -3,12 +3,11 @@ package web
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
-
+	"sync"
 	"time"
 
 	"doal/config"
@@ -20,12 +19,12 @@ import (
 type EngineController interface {
 	Start() error
 	Stop()
-	SaveConfig(cfg *config.Config) error
+	SaveConfig(cfg *config.Config, baseRevision string) error
 	GetConfig() *config.Config
 	GetClientFiles() []string
 	GetTorrents() []*torrent.Torrent
 	IsSeeding() bool
-	TorrentsDir() string
+	ImportTorrent(name string, data []byte) error
 	GetActiveClient() string
 	GetSpeeds() (speeds map[string]int64, totalUploaded int64, uploaded map[string]int64)
 	GetAnnounceStates() []AnnounceState
@@ -34,8 +33,18 @@ type EngineController interface {
 	PauseTracker(domain string)
 	ResumeTracker(domain string)
 	GetPausedTorrents() map[string]bool
-	GetTrackerStats() map[string]int64
+	GetTrackerStats() []TrackerStats
 	GetActiveTorrentHashes() []string
+}
+
+// TrackerStats describes loaded torrents by declared tracker authority. The
+// byte total is computed locally and excludes torrents with multiple authorities.
+type TrackerStats struct {
+	Domain            string `json:"domain"`
+	TotalUploaded     int64  `json:"totalUploaded"`
+	TorrentCount      int    `json:"torrentCount"`
+	MultiTrackerCount int    `json:"multiTrackerCount"`
+	Paused            bool   `json:"paused"`
 }
 
 // AnnounceState holds per-torrent announce info for init replay.
@@ -59,11 +68,15 @@ type StompMessage struct {
 // Outgoing message type constants.
 const (
 	MsgConfigHasBeenLoaded    = "CONFIG_HAS_BEEN_LOADED"
+	MsgConfigSaved            = "CONFIG_SAVED"
+	MsgConfigConflict         = "CONFIG_SAVE_CONFLICT"
 	MsgListOfClientFiles      = "LIST_OF_CLIENT_FILES"
 	MsgGlobalSeedStarted      = "GLOBAL_SEED_STARTED"
 	MsgGlobalSeedStopped      = "GLOBAL_SEED_STOPPED"
+	MsgGlobalSeedStartFailed  = "GLOBAL_SEED_START_FAILED"
 	MsgTorrentFileAdded       = "TORRENT_FILE_ADDED"
 	MsgTorrentFileDeleted     = "TORRENT_FILE_DELETED"
+	MsgTorrentImportFailed    = "FAILED_TO_ADD_TORRENT_FILE"
 	MsgSuccessfullyAnnounce   = "SUCCESSFULLY_ANNOUNCE"
 	MsgWillAnnounce           = "WILL_ANNOUNCE"
 	MsgFailedToAnnounce       = "FAILED_TO_ANNOUNCE"
@@ -94,8 +107,9 @@ const (
 
 // Handlers bridges the web layer to the core engine.
 type Handlers struct {
-	server *Server
-	engine EngineController
+	server       *Server
+	engine       EngineController
+	configSaveMu sync.Mutex
 }
 
 // NewHandlers constructs a Handlers and wires it to the server's onMessage callback.
@@ -111,18 +125,21 @@ func NewHandlers(server *Server, engine EngineController) *Handlers {
 // dispatch routes an incoming STOMP message to the correct handler.
 // It is called for both SEND frames (data != nil) and SUBSCRIBE frames (data == nil).
 func (h *Handlers) dispatch(clientID string, destination string, data []byte) {
+	if data == nil && destination != DestInitializeMe {
+		return
+	}
 	fmt.Printf("dispatch: client=%s dest=%q len=%d\n", clientID, destination, len(data))
 	switch destination {
 	case DestInitializeMe:
 		h.handleInitializeMe(clientID)
 	case DestGlobalStart:
-		h.handleGlobalStart()
+		h.handleGlobalStart(clientID)
 	case DestGlobalStop:
 		h.handleGlobalStop()
 	case DestConfigSave:
-		h.handleConfigSave(data)
+		h.handleConfigSave(clientID, data)
 	case DestTorrentsUpload:
-		h.handleTorrentUpload(data)
+		h.handleTorrentUpload(clientID, data)
 	case DestTorrentsDelete:
 		h.handleTorrentDelete(data)
 	case DestTorrentsPause:
@@ -142,6 +159,9 @@ func (h *Handlers) dispatch(clientID string, destination string, data []byte) {
 
 // handleInitializeMe sends the current full state to the newly subscribing client.
 func (h *Handlers) handleInitializeMe(clientID string) {
+	// Queue the initial snapshot in the same order as save broadcasts.
+	h.configSaveMu.Lock()
+	defer h.configSaveMu.Unlock()
 	cfg := h.engine.GetConfig()
 	clientFiles := h.engine.GetClientFiles()
 	torrents := h.engine.GetTorrents()
@@ -149,7 +169,7 @@ func (h *Handlers) handleInitializeMe(clientID string) {
 
 	messages := []StompMessage{{
 		Type:    MsgConfigHasBeenLoaded,
-		Payload: map[string]interface{}{"config": dashboardConfig(cfg)},
+		Payload: configSnapshot(cfg),
 	}, {
 		Type:    MsgListOfClientFiles,
 		Payload: map[string]interface{}{"clients": clientFiles},
@@ -203,7 +223,7 @@ func (h *Handlers) handleInitializeMe(clientID string) {
 
 		// Send tracker stats
 		trackerStats := h.engine.GetTrackerStats()
-		messages = append(messages, h.trackerStatsMessage(trackerStats))
+		messages = append(messages, trackerStatsMessage(trackerStats))
 	} else {
 		messages = append(messages, StompMessage{
 			Type:    MsgGlobalSeedStopped,
@@ -215,9 +235,10 @@ func (h *Handlers) handleInitializeMe(clientID string) {
 	fmt.Printf("handlers: initialized client %s\n", clientID)
 }
 
-func (h *Handlers) handleGlobalStart() {
+func (h *Handlers) handleGlobalStart(clientID string) {
 	if err := h.engine.Start(); err != nil {
 		fmt.Printf("handlers: engine start: %v\n", err)
+		h.server.SendToClient(clientID, DestGlobal, StompMessage{Type: MsgGlobalSeedStartFailed})
 		return
 	}
 	h.server.SendToAll(DestGlobal, StompMessage{
@@ -234,106 +255,64 @@ func (h *Handlers) handleGlobalStop() {
 	})
 }
 
-// configSaveRequest is the JSON body sent to /doal/config/save.
 type configSaveRequest struct {
-	MinUploadRate               int64    `json:"minUploadRate"`
-	MaxUploadRate               int64    `json:"maxUploadRate"`
-	SimultaneousSeed            int      `json:"simultaneousSeed"`
-	Client                      string   `json:"client"`
-	KeepTorrentWithZeroLeechers bool     `json:"keepTorrentWithZeroLeechers"`
-	UploadRatioTarget           float64  `json:"uploadRatioTarget"`
-	SpeedModel                  string   `json:"speedModel"`
-	AnnounceJitterPercent       int      `json:"announceJitterPercent"`
-	PeerResponseMode            string   `json:"peerResponseMode"`
-	PerTorrentBandwidth         bool     `json:"perTorrentBandwidth"`
-	SimulateDownload            bool     `json:"simulateDownload"`
-	EnableBurstSpeed            bool     `json:"enableBurstSpeed"`
-	EnablePortRotation          bool     `json:"enablePortRotation"`
-	RotateClientOnRestart       bool     `json:"rotateClientOnRestart"`
-	SwarmAwareSpeed             bool     `json:"swarmAwareSpeed"`
-	EnableSchedule              bool     `json:"enableSchedule"`
-	ScheduleStartHour           int      `json:"scheduleStartHour"`
-	ScheduleEndHour             int      `json:"scheduleEndHour"`
-	ProxyEnabled                bool     `json:"proxyEnabled"`
-	ProxyType                   string   `json:"proxyType"`
-	ProxyURL                    string   `json:"proxyUrl"`
-	AnnounceIP                  string   `json:"announceIp"`
-	MaxAnnounceFailures         int      `json:"maxAnnounceFailures"`
-	DHTBootstrapNodes           []string `json:"dhtBootstrapNodes"`
-	EnableLabSybilRing          bool     `json:"enableLabSybilRing"`
-	LabSybilPeers               int      `json:"labSybilPeers"`
-	EnablePieceProxy            bool     `json:"enablePieceProxy"`
-	AllowPrivateNetworks        bool     `json:"allowPrivateNetworks"`
+	config.Config
+	BaseRevision string `json:"baseRevision"`
 }
 
-func (h *Handlers) handleConfigSave(data []byte) {
+func (h *Handlers) handleConfigSave(clientID string, data []byte) {
 	var req configSaveRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		fmt.Printf("handlers: parsing config save request: %v\n", err)
-		h.server.SendToAll(DestConfig, StompMessage{
-			Type:    MsgInvalidConfig,
-			Payload: map[string]interface{}{"error": err.Error()},
-		})
+		h.sendConfigSaveError(clientID, "Format de configuration invalide.")
 		return
 	}
-	if req.ProxyEnabled && req.ProxyURL == "" {
-		if current := h.engine.GetConfig(); current != nil {
-			req.ProxyURL = current.ProxyURL
-		}
-	}
 
-	cfg := &config.Config{
-		MinUploadRate:               req.MinUploadRate,
-		MaxUploadRate:               req.MaxUploadRate,
-		SimultaneousSeed:            req.SimultaneousSeed,
-		Client:                      req.Client,
-		KeepTorrentWithZeroLeechers: req.KeepTorrentWithZeroLeechers,
-		UploadRatioTarget:           req.UploadRatioTarget,
-		SpeedModel:                  req.SpeedModel,
-		AnnounceJitterPercent:       req.AnnounceJitterPercent,
-		PeerResponseMode:            req.PeerResponseMode,
-		PerTorrentBandwidth:         req.PerTorrentBandwidth,
-		SimulateDownload:            req.SimulateDownload,
-		EnableBurstSpeed:            req.EnableBurstSpeed,
-		EnablePortRotation:          req.EnablePortRotation,
-		RotateClientOnRestart:       req.RotateClientOnRestart,
-		SwarmAwareSpeed:             req.SwarmAwareSpeed,
-		EnableSchedule:              req.EnableSchedule,
-		ScheduleStartHour:           req.ScheduleStartHour,
-		ScheduleEndHour:             req.ScheduleEndHour,
-		ProxyEnabled:                req.ProxyEnabled,
-		ProxyType:                   req.ProxyType,
-		ProxyURL:                    req.ProxyURL,
-		AnnounceIP:                  req.AnnounceIP,
-		MaxAnnounceFailures:         req.MaxAnnounceFailures,
-		DHTBootstrapNodes:           append([]string(nil), req.DHTBootstrapNodes...),
-		EnableLabSybilRing:          req.EnableLabSybilRing,
-		LabSybilPeers:               req.LabSybilPeers,
-		EnablePieceProxy:            req.EnablePieceProxy,
-		AllowPrivateNetworks:        req.AllowPrivateNetworks,
-	}
+	// Serialize saves through the dashboard update so subscribers receive them in order.
+	h.configSaveMu.Lock()
+	defer h.configSaveMu.Unlock()
 
+	if req.BaseRevision == "" {
+		h.sendConfigSaveError(clientID, "Recharge la page pour obtenir la version actuelle des réglages.")
+		return
+	}
+	current := h.engine.GetConfig()
+	if req.BaseRevision != current.Revision {
+		h.server.SendToClient(clientID, DestConfig, StompMessage{Type: MsgConfigConflict, Payload: configSnapshot(current)})
+		return
+	}
+	cfg := &req.Config
+	if cfg.ProxyEnabled && cfg.ProxyURL == "" {
+		cfg.ProxyURL = current.ProxyURL
+	}
 	if err := cfg.Validate(); err != nil {
-		fmt.Printf("handlers: invalid config: %v\n", err)
-		h.server.SendToAll(DestConfig, StompMessage{
-			Type:    MsgInvalidConfig,
-			Payload: map[string]interface{}{"error": err.Error()},
-		})
+		h.sendConfigSaveError(clientID, err.Error())
 		return
 	}
-
-	if err := h.engine.SaveConfig(cfg); err != nil {
+	if err := h.engine.SaveConfig(cfg, req.BaseRevision); err != nil {
+		if errors.Is(err, config.ErrConfigConflict) {
+			h.server.SendToClient(clientID, DestConfig, StompMessage{Type: MsgConfigConflict, Payload: configSnapshot(h.engine.GetConfig())})
+			return
+		}
+		if errors.Is(err, config.ErrRequiresStoppedEngine) {
+			h.sendConfigSaveError(clientID, "Arrête le seeding avant de modifier ce réglage.")
+			return
+		}
 		fmt.Printf("handlers: saving config: %v\n", err)
-		h.server.SendToAll(DestConfig, StompMessage{
-			Type:    MsgInvalidConfig,
-			Payload: map[string]interface{}{"error": err.Error()},
-		})
+		h.sendConfigSaveError(clientID, "Erreur lors de l’écriture du fichier de configuration.")
 		return
 	}
 
 	h.server.SendToAll(DestConfig, StompMessage{
 		Type:    MsgConfigHasBeenLoaded,
-		Payload: dashboardConfig(cfg),
+		Payload: configSnapshot(h.engine.GetConfig()),
+	})
+	h.server.SendToClient(clientID, DestConfig, StompMessage{Type: MsgConfigSaved})
+}
+
+func (h *Handlers) sendConfigSaveError(clientID, message string) {
+	h.server.SendToClient(clientID, DestConfig, StompMessage{
+		Type:    MsgInvalidConfig,
+		Payload: map[string]string{"error": message},
 	})
 }
 
@@ -343,47 +322,45 @@ type torrentUploadRequest struct {
 	B64String string `json:"b64String"`
 }
 
-func (h *Handlers) handleTorrentUpload(data []byte) {
+func (h *Handlers) handleTorrentUpload(clientID string, data []byte) {
 	var req torrentUploadRequest
-	if err := json.Unmarshal(data, &req); err != nil {
-		fmt.Printf("handlers: parsing torrent upload request: %v\n", err)
+	if err := json.Unmarshal(data, &req); err != nil || req.FileName == "" || req.B64String == "" {
+		h.reportTorrentImportError(clientID, "Le nom ou le contenu du fichier manque.")
 		return
 	}
 
-	if req.FileName == "" || req.B64String == "" {
-		fmt.Println("handlers: torrent upload missing fileName or base64")
-		return
-	}
-
-	// Strip data-URI prefix if present.
 	b64 := req.B64String
-	if idx := strings.Index(b64, ","); idx >= 0 {
-		b64 = b64[idx+1:]
+	if _, encoded, ok := strings.Cut(b64, ","); ok {
+		b64 = encoded
 	}
-
 	torrentBytes, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		fmt.Printf("handlers: decoding base64 torrent %q: %v\n", req.FileName, err)
+		h.reportTorrentImportError(clientID, "Le contenu du fichier n’a pas pu être décodé.")
 		return
 	}
 
-	safeName := filepath.Base(req.FileName)
-	if !strings.HasSuffix(strings.ToLower(safeName), ".torrent") {
-		safeName += ".torrent"
-	}
-
-	destPath := filepath.Join(h.engine.TorrentsDir(), safeName)
-	if !strings.HasPrefix(filepath.Clean(destPath), filepath.Clean(h.engine.TorrentsDir())) {
-		fmt.Printf("handlers: path traversal attempt: %q\n", destPath)
+	switch err := h.engine.ImportTorrent(req.FileName, torrentBytes); {
+	case err == nil:
 		return
+	case errors.Is(err, torrent.ErrInvalidTorrentName):
+		h.reportTorrentImportError(clientID, "Le nom du fichier .torrent est invalide.")
+	case errors.Is(err, torrent.ErrInvalidMetainfo):
+		h.reportTorrentImportError(clientID, "Le fichier .torrent est invalide ou incomplet.")
+	case errors.Is(err, torrent.ErrDuplicateTorrent):
+		h.reportTorrentImportError(clientID, "Ce torrent est déjà chargé.")
+	case errors.Is(err, os.ErrExist):
+		h.reportTorrentImportError(clientID, "Un fichier porte déjà ce nom.")
+	default:
+		fmt.Printf("handlers: torrent import storage error: %T\n", err)
+		h.reportTorrentImportError(clientID, "Impossible d’enregistrer le torrent dans le dossier DOAL.")
 	}
-	if err := os.WriteFile(destPath, torrentBytes, 0o644); err != nil {
-		fmt.Printf("handlers: writing torrent file %q: %v\n", destPath, err)
-		return
-	}
+}
 
-	fmt.Printf("handlers: torrent uploaded: %s\n", destPath)
-	// The watcher will pick up the new file and fire TORRENT_FILE_ADDED.
+func (h *Handlers) reportTorrentImportError(clientID, message string) {
+	h.server.SendToClient(clientID, DestTorrents, StompMessage{
+		Type:    MsgTorrentImportFailed,
+		Payload: map[string]string{"error": message},
+	})
 }
 
 func (h *Handlers) handleTorrentDelete(data []byte) {
@@ -471,26 +448,12 @@ func (h *Handlers) handleTrackerResume(data []byte) {
 	}
 	h.engine.ResumeTracker(req.Tracker)
 	for _, t := range h.engine.GetTorrents() {
-		if torrentTrackerAuthorityMatches(t, req.Tracker) {
+		if t.UsesTracker(req.Tracker) {
 			h.server.SendToAll(DestAnnounce, StompMessage{Type: "TORRENT_RESUMED", Payload: map[string]interface{}{"infoHash": t.InfoHashHex}})
 		}
 	}
 	h.BroadcastTrackerStats(h.engine.GetTrackerStats())
 	fmt.Printf("handlers: tracker resumed: %s\n", req.Tracker)
-}
-
-func torrentTrackerAuthorityMatches(t *torrent.Torrent, authority string) bool {
-	authority = strings.TrimSpace(strings.TrimSuffix(authority, "."))
-	if t == nil || authority == "" {
-		return false
-	}
-	for _, raw := range t.AnnounceURLs {
-		u, err := url.Parse(raw)
-		if err == nil && strings.EqualFold(strings.TrimSuffix(u.Host, "."), authority) {
-			return true
-		}
-	}
-	return false
 }
 
 // Broadcast helpers — called by the engine to push events to all clients.
@@ -572,56 +535,18 @@ func seedingSpeedMessage(speeds map[string]int64, totalUploaded int64, uploaded 
 	}
 }
 
-// BroadcastTrackerStats sends aggregated per-tracker upload stats to all clients.
-func (h *Handlers) BroadcastTrackerStats(stats map[string]int64) {
-	h.server.SendToAll(DestSpeed, h.trackerStatsMessage(stats))
+// BroadcastTrackerStats sends the current local tracker summary to subscribers.
+func (h *Handlers) BroadcastTrackerStats(stats []TrackerStats) {
+	h.server.SendToAll(DestSpeed, trackerStatsMessage(stats))
 }
 
-func (h *Handlers) trackerStatsMessage(stats map[string]int64) StompMessage {
-	type trackerEntry struct {
-		Domain        string `json:"domain"`
-		TotalUploaded int64  `json:"totalUploaded"`
-		TorrentCount  int    `json:"torrentCount"`
-		Paused        bool   `json:"paused"`
-	}
-	// Count torrents per tracker and check paused state
-	trackerTorrents := make(map[string]int)
-	trackerPaused := make(map[string]bool)
-	pausedMap := h.engine.GetPausedTorrents()
-	for _, t := range h.engine.GetTorrents() {
-		if len(t.AnnounceURLs) > 0 {
-			u := t.AnnounceURLs[0]
-			domain := u
-			if idx := strings.Index(u, "://"); idx >= 0 {
-				domain = u[idx+3:]
-			}
-			if idx := strings.Index(domain, "/"); idx >= 0 {
-				domain = domain[:idx]
-			}
-			trackerTorrents[domain]++
-			if !pausedMap[t.InfoHashHex] {
-				trackerPaused[domain] = false // at least one active
-			}
-		}
-	}
-	// If all torrents of a tracker are paused, mark tracker as paused
-	for domain := range trackerTorrents {
-		if _, hasActive := trackerPaused[domain]; !hasActive {
-			trackerPaused[domain] = true
-		}
-	}
-
-	entries := make([]trackerEntry, 0, len(stats))
-	for domain, total := range stats {
-		entries = append(entries, trackerEntry{
-			Domain: domain, TotalUploaded: total,
-			TorrentCount: trackerTorrents[domain],
-			Paused:       trackerPaused[domain],
-		})
+func trackerStatsMessage(stats []TrackerStats) StompMessage {
+	if stats == nil {
+		stats = []TrackerStats{}
 	}
 	return StompMessage{
 		Type:    MsgTrackerStats,
-		Payload: map[string]interface{}{"trackers": entries},
+		Payload: map[string]interface{}{"trackers": stats},
 	}
 }
 
@@ -636,6 +561,10 @@ func (h *Handlers) BroadcastTorrentSlotActivated(t *torrent.Torrent) {
 
 func (h *Handlers) BroadcastTorrentSlotDeactivated(infoHashHex string) {
 	h.server.SendToAll(DestAnnounce, StompMessage{Type: "TORRENT_SLOT_DEACTIVATED", Payload: map[string]interface{}{"infoHash": infoHashHex}})
+}
+
+func configSnapshot(cfg *config.Config) map[string]interface{} {
+	return map[string]interface{}{"config": dashboardConfig(cfg), "revision": cfg.Revision}
 }
 
 func dashboardConfig(cfg *config.Config) *config.Config {

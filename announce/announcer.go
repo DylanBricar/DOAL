@@ -1,11 +1,13 @@
 package announce
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -20,6 +22,8 @@ const (
 	maxTrackerResponseBytes int64 = 4 << 20
 	maxAnnouncePeers              = 512
 	maxBencodeDepth               = 128
+	// The configured jitter can double the delay. Keep the result in time.Duration range.
+	maxTrackerIntervalSeconds = int64(math.MaxInt64) / int64(2*time.Second)
 )
 
 // Peer is a single peer address returned by a tracker.
@@ -197,8 +201,12 @@ func parseTrackerResponse(data []byte) (*AnnounceResponse, error) {
 		return nil, fmt.Errorf("tracker failure: %s", failReason)
 	}
 
+	interval := intFromDict(dict, "interval")
+	if interval <= 0 || int64(interval) > maxTrackerIntervalSeconds {
+		return nil, errors.New("tracker response has an invalid interval")
+	}
 	resp := &AnnounceResponse{
-		Interval: intFromDict(dict, "interval"),
+		Interval: interval,
 		Seeders:  intFromDict(dict, "complete"),
 		Leechers: intFromDict(dict, "incomplete"),
 	}
@@ -286,6 +294,12 @@ func decodeBencodeDict(data []byte) (map[string]string, error) {
 		}
 	}
 
+	if i == len(data) {
+		return nil, errors.New("unterminated bencode dictionary")
+	}
+	if len(bytes.TrimSpace(data[i+1:])) != 0 {
+		return nil, errors.New("unexpected data after bencode dictionary")
+	}
 	return result, nil
 }
 

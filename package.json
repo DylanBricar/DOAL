@@ -7,7 +7,8 @@
   "scripts": {
     "build:web": "npm run build:css && node scripts/sync-web-assets.mjs",
     "build:css": "tailwindcss -i web/assets/input.css -o web/static/app.css --minify",
-    "check:web": "npm run build:web && git diff --exit-code -- web/static/app.css web/static/lucide.min.js"
+    "test:web": "node --test scripts/dashboard.test.mjs",
+    "check:web": "npm run test:web && npm run build:web && git diff --exit-code -- web/static/app.css web/static/lucide.min.js"
   },
   "devDependencies": {
     "@tailwindcss/cli": "4.3.3",

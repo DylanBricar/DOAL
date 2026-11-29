@@ -109,8 +109,7 @@ func TestAnnounceSuccess(t *testing.T) {
 // TestAnnounceFailureReason verifies that a tracker failure reason is surfaced as an error.
 func TestAnnounceFailureReason(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		// d14:failure reason15:not registerede
-		w.Write([]byte("d14:failure reason15:not registerede"))
+		w.Write([]byte("d14:failure reason14:not registerede"))
 	}))
 	defer srv.Close()
 
@@ -205,6 +204,34 @@ func TestParseTrackerResponseEmpty(t *testing.T) {
 	_, err := parseTrackerResponse([]byte{})
 	if err == nil {
 		t.Error("expected error for empty response, got nil")
+	}
+}
+
+func TestParseTrackerResponseValidatesDictionaryBoundary(t *testing.T) {
+	t.Parallel()
+
+	body := []byte("d8:intervali900e5:peers0:e")
+	if _, err := parseTrackerResponse(body); err != nil {
+		t.Fatalf("complete response rejected: %v", err)
+	}
+	if _, err := parseTrackerResponse(body[:len(body)-1]); err == nil {
+		t.Fatal("truncated response was accepted")
+	}
+	if _, err := parseTrackerResponse(append(body, '\r', '\n')); err != nil {
+		t.Fatalf("response with a trailing newline rejected: %v", err)
+	}
+	if _, err := parseTrackerResponse(append(body, 'x')); err == nil {
+		t.Fatal("response with trailing data was accepted")
+	}
+}
+
+func TestParseTrackerResponseRequiresUsableInterval(t *testing.T) {
+	t.Parallel()
+
+	for _, body := range []string{"de", "d8:intervali0ee", "d8:intervali9223372036854775807ee"} {
+		if _, err := parseTrackerResponse([]byte(body)); err == nil {
+			t.Errorf("response accepted without a usable announce interval: %q", body)
+		}
 	}
 }
 

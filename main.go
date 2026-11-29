@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -155,12 +155,16 @@ func (e *Engine) Start() error {
 						return fmt.Errorf("engine: saving rotated client config: %w", err)
 					}
 					cfg = rotated
+					rotated.Revision = cryptorand.Text()
 					e.cfg = rotated
 					break
 				}
 			}
 		}
 	}
+
+	// Keep session-only values out of the saved configuration.
+	cfg = cloneConfig(cfg)
 
 	// Load client emulation config
 	clientPath := filepath.Join(e.clientsDir, cfg.Client)
@@ -188,7 +192,7 @@ func (e *Engine) Start() error {
 			uploaded := disp.UploadedPerTorrent()
 			e.handlers.BroadcastSeedingSpeed(speeds, totalUploaded, uploaded)
 			// Also send tracker stats every tick
-			trackerStats := e.GetTrackerStats()
+			trackerStats := e.trackerStats(uploaded)
 			if len(trackerStats) > 0 {
 				e.handlers.BroadcastTrackerStats(trackerStats)
 			}
@@ -455,7 +459,7 @@ func (e *Engine) ResumeTorrent(infoHashHex string) {
 func (e *Engine) PauseTracker(domain string) {
 	var hashes []string
 	for _, t := range e.watcher.GetTorrents() {
-		if torrentUsesTracker(t, domain) {
+		if t.UsesTracker(domain) {
 			hashes = append(hashes, t.InfoHashHex)
 		}
 	}
@@ -490,7 +494,7 @@ func (e *Engine) PauseTracker(domain string) {
 func (e *Engine) ResumeTracker(domain string) {
 	var hashes []string
 	for _, t := range e.watcher.GetTorrents() {
-		if torrentUsesTracker(t, domain) {
+		if t.UsesTracker(domain) {
 			hashes = append(hashes, t.InfoHashHex)
 		}
 	}
@@ -504,20 +508,6 @@ func (e *Engine) ResumeTracker(domain string) {
 		delete(e.pausedSlots, hash)
 	}
 	e.rebalanceActiveSlotsLocked()
-}
-
-func torrentUsesTracker(t *torrent.Torrent, authority string) bool {
-	authority = strings.TrimSpace(strings.TrimSuffix(authority, "."))
-	if t == nil || authority == "" {
-		return false
-	}
-	for _, raw := range t.AnnounceURLs {
-		u, err := url.Parse(raw)
-		if err == nil && strings.EqualFold(strings.TrimSuffix(u.Host, "."), authority) {
-			return true
-		}
-	}
-	return false
 }
 
 func (e *Engine) GetPausedTorrents() map[string]bool {
@@ -538,32 +528,6 @@ func (e *Engine) GetPausedTorrents() map[string]bool {
 		}
 	}
 	return result
-}
-
-func (e *Engine) GetTrackerStats() map[string]int64 {
-	e.mu.RLock()
-	d := e.dispatcher
-	e.mu.RUnlock()
-	if d == nil {
-		return nil
-	}
-	uploaded := d.UploadedPerTorrent()
-	stats := make(map[string]int64)
-	for _, t := range e.watcher.GetTorrents() {
-		if len(t.AnnounceURLs) > 0 {
-			// Extract domain from first announce URL
-			u := t.AnnounceURLs[0]
-			domain := u
-			if idx := strings.Index(u, "://"); idx >= 0 {
-				domain = u[idx+3:]
-			}
-			if idx := strings.Index(domain, "/"); idx >= 0 {
-				domain = domain[:idx]
-			}
-			stats[domain] += uploaded[t.InfoHashHex]
-		}
-	}
-	return stats
 }
 
 func (e *Engine) Stop() {
@@ -690,7 +654,7 @@ func (e *Engine) rotateTorrents() {
 }
 
 // SaveConfig validates and persists cfg, then updates the engine's active config.
-func (e *Engine) SaveConfig(cfg *config.Config) error {
+func (e *Engine) SaveConfig(cfg *config.Config, baseRevision string) error {
 	if cfg == nil {
 		return errors.New("engine: config is nil")
 	}
@@ -702,9 +666,13 @@ func (e *Engine) SaveConfig(cfg *config.Config) error {
 	e.configSaveMu.Lock()
 	defer e.configSaveMu.Unlock()
 	e.mu.RLock()
+	if baseRevision == "" || baseRevision != e.cfg.Revision {
+		e.mu.RUnlock()
+		return config.ErrConfigConflict
+	}
 	if e.seeding && restartBoundConfigChanged(e.cfg, stored) {
 		e.mu.RUnlock()
-		return errors.New("engine: stop seeding before changing client or network settings")
+		return config.ErrRequiresStoppedEngine
 	}
 	e.mu.RUnlock()
 	confPath := filepath.Join(e.confDir, "config.json")
@@ -713,6 +681,7 @@ func (e *Engine) SaveConfig(cfg *config.Config) error {
 	}
 
 	e.mu.Lock()
+	stored.Revision = cryptorand.Text()
 	e.cfg = stored
 	// If seeding, update the dispatcher's config live
 	if e.seeding && e.dispatcher != nil {
@@ -1035,9 +1004,8 @@ func (e *Engine) IsSeeding() bool {
 	return e.seeding
 }
 
-// TorrentsDir returns the directory where .torrent files are stored.
-func (e *Engine) TorrentsDir() string {
-	return e.torrentsDir
+func (e *Engine) ImportTorrent(name string, data []byte) error {
+	return e.watcher.Import(name, data)
 }
 
 func main() {
@@ -1096,6 +1064,7 @@ func main() {
 
 	clientsDir := filepath.Join(absConf, "clients")
 
+	cfg.Revision = cryptorand.Text()
 	engine := &Engine{
 		cfg:         cfg,
 		confDir:     absConf,

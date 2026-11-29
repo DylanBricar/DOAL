@@ -22,6 +22,14 @@
     #speedChart { display: block; width: 100%; height: 100%; }
     .nav-tab.active { color: hsl(0 0% 98%); }
     .nav-tab.active::after { content:''; position:absolute; bottom:0; left:0; right:0; height:2px; background:hsl(0 0% 98%); border-radius:2px 2px 0 0; }
+    .tab-swipe-hint { display: none; padding-bottom: .5rem; }
+    @media (any-pointer: coarse) {
+      .tab-swipe-hint { display: block; }
+    }
+    @media (max-width: 420px) {
+      #dashboard-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding-inline: .5rem; }
+      #dashboard-tabs .nav-tab { padding-inline: .375rem; overflow-wrap: anywhere; }
+    }
     .toast-container { position: fixed; top: 80px; right: 24px; z-index: 200; display: flex; flex-direction: column; gap: 8px; }
     .toast { padding: 14px 20px; background: hsl(240 10% 6%); border: 1px solid hsl(240 3.7% 18%); border-radius: 0.75rem; font-size: 13px; max-width: 380px; animation: slideIn 0.3s; box-shadow: 0 8px 32px rgba(0,0,0,0.4); backdrop-filter: blur(12px); display: flex; align-items: center; gap: 10px; }
     .toast::before { content: ''; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
@@ -41,6 +49,7 @@
     .toggle input:focus-visible + .toggle-slider { outline: 2px solid hsl(217 91% 60%); outline-offset: 3px; }
     .tab-content { display: none; }
     .tab-content.active { display: block; }
+    .history-actions { flex-flow: row wrap; }
     html:not(.dark) {
       --tw-bg-opacity: 1;
     }
@@ -96,15 +105,16 @@
 
     <!-- Tabs -->
     <div class="border-b border-border bg-background">
-      <nav class="flex px-6 gap-1" role="tablist" aria-label="Sections du panneau">
+      <nav id="dashboard-tabs" class="flex px-6 gap-1" role="tablist" aria-label="Sections du panneau">
         <button id="nav-dashboard" role="tab" aria-selected="true" aria-controls="tab-dashboard" class="nav-tab active relative px-4 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground transition" data-tab="dashboard">Tableau de Bord</button>
         <button id="nav-config" role="tab" aria-selected="false" aria-controls="tab-config" tabindex="-1" class="nav-tab relative px-4 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground transition" data-tab="config">Configuration</button>
         <button id="nav-history" role="tab" aria-selected="false" aria-controls="tab-history" tabindex="-1" class="nav-tab relative px-4 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground transition" data-tab="history">Historique</button>
       </nav>
+      <p class="tab-swipe-hint px-6 text-xs text-muted-foreground" aria-hidden="true">Balayez le contenu vers la gauche ou la droite pour changer d’onglet.</p>
     </div>
 
     <!-- Content -->
-    <main class="flex-1 p-6 max-w-[1400px] mx-auto w-full">
+    <main id="dashboard-content" class="flex-1 p-6 max-w-[1400px] mx-auto w-full">
 
       <!-- DASHBOARD -->
       <div id="tab-dashboard" role="tabpanel" aria-labelledby="nav-dashboard" class="tab-content active">
@@ -135,7 +145,7 @@
         <!-- Speed Chart -->
         <div class="rounded-lg border border-border bg-card p-5 mb-6">
           <h3 class="text-sm font-semibold mb-3">Vitesse d'Upload</h3>
-          <div style="position:relative;height:120px"><canvas id="speedChart" role="img" aria-label="Historique de la vitesse totale d'upload sur 60 secondes"></canvas></div>
+          <div style="position:relative;height:120px"><canvas id="speedChart" role="img" aria-label="Vitesse totale d'upload sur les 60 derniers relevés"></canvas></div>
         </div>
 
         <!-- Seed Table -->
@@ -163,12 +173,15 @@
 
         <!-- Tracker Stats -->
         <div class="rounded-lg border border-border bg-card mb-6">
-          <div class="p-5 pb-3"><h3 class="text-sm font-semibold">Stats par Tracker</h3></div>
+          <div class="p-5 pb-3">
+            <h3 class="text-sm font-semibold">Trackers déclarés</h3>
+            <p class="mt-1 text-xs text-muted-foreground">Les volumes sont calculés par DOAL. Les octets des torrents qui déclarent plusieurs trackers restent sans attribution.</p>
+          </div>
           <div class="overflow-x-auto">
             <table class="w-full text-sm">
               <thead><tr class="border-t border-border">
                 <th class="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground">Tracker</th>
-                <th class="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground">Upload total</th>
+                <th class="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground">Volume local</th>
                 <th class="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground">Torrents</th>
                 <th class="px-4 py-2.5 text-left text-xs font-medium text-muted-foreground">Action</th>
               </tr></thead>
@@ -210,9 +223,14 @@
         <div class="rounded-lg border border-border bg-card p-6">
           <div class="flex items-center justify-between mb-6">
             <div><h3 class="text-sm font-semibold">Configuration</h3><p class="text-xs text-muted-foreground mt-0.5">Paramètres du moteur de seed et anti-détection</p></div>
-            <button class="inline-flex items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background hover:opacity-90 transition" onclick="saveConfig()"><i data-lucide="save" class="w-3.5 h-3.5"></i> Sauvegarder</button>
+            <button id="btnSaveConfig" class="inline-flex items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background hover:opacity-90 transition disabled:opacity-40" onclick="saveConfig()" disabled><i data-lucide="save" class="w-3.5 h-3.5"></i> Sauvegarder</button>
           </div>
 
+          <div id="configConflict" role="alert" class="mb-4 rounded-lg border border-border px-4 py-3 text-sm" hidden>
+            <p>Une autre version des réglages a été enregistrée. Tes modifications sont encore affichées et la sauvegarde est bloquée.</p>
+            <button type="button" class="mt-1.5 rounded-md border border-input px-3 py-1.5 font-medium hover:bg-accent" onclick="loadSavedConfig()">Abandonner mes modifications et charger la version enregistrée</button>
+          </div>
+          <fieldset id="configFields" disabled>
           <!-- Bandwidth -->
           <div class="mb-8">
             <div class="flex items-center gap-2 text-sm font-semibold mb-4 pb-3 border-b border-border"><i data-lucide="zap" class="w-4 h-4 text-yellow-500"></i> Bande passante</div>
@@ -287,23 +305,31 @@
           <div class="mt-6">
             <div class="flex items-center gap-2 text-sm font-semibold mb-4 pb-3 border-b border-border"><i data-lucide="clock" class="w-4 h-4 text-blue-500"></i> Planification horaire</div>
             <div class="space-y-3">
-              <div class="flex items-center justify-between rounded-lg border border-border px-4 py-3 hover:bg-accent/50 transition"><div class="flex-1"><p class="text-sm font-medium">Activer la planification</p><p class="text-xs text-muted-foreground mt-0.5">Seed uniquement pendant les heures configurées (vitesse 0 hors plage)</p></div><label class="toggle ml-4"><input type="checkbox" id="cfgEnableSchedule"><span class="toggle-slider"></span></label></div>
+              <div class="flex items-center justify-between rounded-lg border border-border px-4 py-3 hover:bg-accent/50 transition"><div class="flex-1"><p class="text-sm font-medium">Activer la planification</p><p class="text-xs text-muted-foreground mt-0.5">Débit simulé à zéro hors plage. Les annonces continuent selon leurs intervalles.</p></div><label class="toggle ml-4"><input type="checkbox" id="cfgEnableSchedule"><span class="toggle-slider"></span></label></div>
               <div class="grid grid-cols-2 gap-4">
-                <div><label class="text-xs font-medium text-muted-foreground block mb-1.5">Heure de début (0-23)</label><input type="number" id="cfgScheduleStart" min="0" max="23" value="22" class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"><p class="text-xs text-muted-foreground mt-1.5">Heure à laquelle démarrer le seed</p></div>
-                <div><label class="text-xs font-medium text-muted-foreground block mb-1.5">Heure de fin (0-23)</label><input type="number" id="cfgScheduleEnd" min="0" max="23" value="7" class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"><p class="text-xs text-muted-foreground mt-1.5">Heure à laquelle arrêter le seed</p></div>
+                <div><label class="text-xs font-medium text-muted-foreground block mb-1.5">Heure de début (0-23)</label><input type="number" id="cfgScheduleStart" min="0" max="23" value="22" class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"><p class="text-xs text-muted-foreground mt-1.5">Début de la plage de débit</p></div>
+                <div><label class="text-xs font-medium text-muted-foreground block mb-1.5">Heure de fin (0-23)</label><input type="number" id="cfgScheduleEnd" min="0" max="23" value="7" class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"><p class="text-xs text-muted-foreground mt-1.5">Fin de la plage de débit</p></div>
               </div>
             </div>
           </div>
+          </fieldset>
         </div>
       </div>
 
       <!-- HISTORY -->
       <div id="tab-history" role="tabpanel" aria-labelledby="nav-history" class="tab-content">
         <div class="rounded-lg border border-border bg-card p-6">
-          <div class="flex items-center justify-between mb-4">
+          <div class="history-actions flex items-center justify-between gap-3 mb-4">
             <div><h3 class="text-sm font-semibold">Historique</h3><p class="text-xs text-muted-foreground mt-0.5">Journal en temps réel</p></div>
-            <button class="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition" onclick="clearHistory()"><i data-lucide="trash" class="w-3.5 h-3.5"></i> Effacer</button>
+            <div class="history-actions flex items-center gap-2">
+              <button type="button" id="exportDiagnosticButton" class="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition"><i data-lucide="download" class="w-3.5 h-3.5" aria-hidden="true"></i> Diagnostic sans identifiants</button>
+              <button type="button" class="inline-flex items-center gap-1.5 rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition" onclick="clearHistory()"><i data-lucide="trash" class="w-3.5 h-3.5" aria-hidden="true"></i> Effacer</button>
+            </div>
           </div>
+          <label class="flex items-center gap-2 mb-4 text-xs text-muted-foreground">
+            <span class="toggle"><input type="checkbox" role="switch" id="keepHistory" checked><span class="toggle-slider" aria-hidden="true"></span></span>
+            Conserver l’historique après rechargement
+          </label>
           <div id="historyLog" class="space-y-2 max-h-[500px] overflow-y-auto">
             <div class="text-center py-10 text-muted-foreground empty-state"><i data-lucide="scroll-text" class="w-8 h-8 mx-auto mb-2 opacity-40"></i><p class="text-sm">L'historique est vide</p></div>
           </div>
@@ -333,6 +359,7 @@
 
   <script>
   // ===== STOMP Client =====
+  const MAX_STOMP_FRAME_BYTES = 1 << 20;
   class StompClient {
     constructor(url, headers) { this.url=url; this.headers=headers; this.subscriptions={}; this.subId=0; this.connected=false; this.ws=null; this.onConnect=null; this.onDisconnect=null; this.onError=null; this.heartbeatOut=null; }
     connect() {
@@ -359,21 +386,27 @@
     }
     subscribe(dest,cb,ack){const id='sub-'+(this.subId++);this.subscriptions[id]=cb;let f='SUBSCRIBE\nid:'+id+'\ndestination:'+dest+'\n';if(ack)f+='ack:'+ack+'\n';f+='\n\0';this.ws.send(f);return id;}
     unsubscribe(id){this.ws.send('UNSUBSCRIBE\nid:'+id+'\n\n\0');delete this.subscriptions[id];}
-    send(dest,body){const b=body||'';const cl=new Blob([b]).size;this.ws.send('SEND\ndestination:'+dest+'\ncontent-type:application/json\ncontent-length:'+cl+'\n\n'+b+'\0');}
+    send(dest, body) {
+      const payload = body || '';
+      const length = new Blob([payload]).size;
+      const header = 'SEND\ndestination:' + dest + '\ncontent-type:application/json\ncontent-length:' + length + '\n\n';
+      if (length + new Blob([header]).size + 1 > MAX_STOMP_FRAME_BYTES) return false;
+      this.ws.send(header + payload + '\0');
+      return true;
+    }
     disconnect(){this._stopHB();if(this.ws){try{this.ws.send('DISCONNECT\n\n\0');}catch(e){}this.ws.close();}this.connected=false;}
   }
 
   // ===== State =====
   let stomp=null;
-  let state={connected:false,seeding:false,client:null,clientFiles:[],config:null,torrents:{},announcers:{},speeds:{},torrentUploaded:{},totalUploaded:0,history:[],pausedTorrents:{},trackerStats:{}};
+  let state={connected:false,seeding:false,client:null,clientFiles:[],config:null,torrents:{},announcers:{},speeds:{},torrentUploaded:{},totalUploaded:0,history:[],pausedTorrents:{},trackerStats:[]};
   let configSavePending=false;
-  let uploadAccumulator=null;
+  let savedRevision=null;
+  let draftRevision=null;
   let reconnectTimer=null;
   let authToken='';
   let awaitingAuth=false;
-
-  function startUploadAccumulator(){stopUploadAccumulator();uploadAccumulator=setInterval(()=>{refreshLiveDisplay();},1000);}
-  function stopUploadAccumulator(){if(uploadAccumulator){clearInterval(uploadAccumulator);uploadAccumulator=null;}}
+  let keepHistory=true;
 
   function updateUploadDisplay(){
     const kb=state.totalUploaded/1024; let d,u;
@@ -382,20 +415,19 @@
   }
 
   function refreshLiveDisplay(){
-    let ts=0; Object.values(state.speeds).forEach(s=>ts+=s);
-    const j=1+(Math.random()-0.5)*0.04, dt=ts*j;
-    document.getElementById('statTotalSpeed').innerHTML=(dt/1024).toFixed(1)+'<span class="stat-unit">kB/s</span>';
+    const totalSpeed=Object.values(state.speeds).reduce((sum,speed)=>sum+speed,0);
+    document.getElementById('statTotalSpeed').innerHTML=(totalSpeed/1024).toFixed(1)+'<span class="stat-unit">kB/s</span>';
     const ac=Object.keys(state.announcers).filter(hash=>!state.pausedTorrents[hash]).length;
-    if(ac>0)document.getElementById('statSpeedDetail').textContent=(dt/1024/ac).toFixed(0)+' kB/s en moyenne par torrent';
+    if(ac>0)document.getElementById('statSpeedDetail').textContent=(totalSpeed/1024/ac).toFixed(0)+' kB/s en moyenne par torrent';
     document.querySelectorAll('[data-speed-hash]').forEach(el=>{
       const sp=state.speeds[el.dataset.speedHash]||0;
-      el.textContent='\u2191 '+(sp*(1+(Math.random()-0.5)*0.04)/1024).toFixed(1)+' kB/s';
+      el.textContent='\u2191 '+(sp/1024).toFixed(1)+' kB/s';
     });
     document.querySelectorAll('[data-upload-hash]').forEach(el=>{el.textContent=formatSize(state.torrentUploaded[el.dataset.uploadHash]||0);});
     updateUploadDisplay();
     document.getElementById('statTorrentDetail').textContent=Object.keys(state.torrents).length+' torrents chargés';
     document.getElementById('statActiveTorrents').textContent=ac;
-    speedHistory.push(dt);
+    speedHistory.push(totalSpeed);
     if(speedHistory.length>MAX_HISTORY)speedHistory.shift();
     drawSpeedChart();
   }
@@ -418,11 +450,16 @@
         stomp.subscribe(d,(msg)=>{try{handleMessage(JSON.parse(msg.body));}catch(e){console.error('Parse error on',d,e);}},  'client');
       });
       const initSub=stomp.subscribe('/doal/initialize-me',(msg)=>{
-        try{const ms=JSON.parse(msg.body);if(Array.isArray(ms))ms.forEach(m=>handleMessage(m));else handleMessage(ms);}catch(e){console.error('Init error',e);}
+        try{handleInitialMessages(JSON.parse(msg.body));}catch(e){console.error('Init error',e);}
         stomp.unsubscribe(initSub);
       });
     };
-    stomp.onDisconnect=()=>{state.connected=false;state.seeding=false;stopUploadAccumulator();updateConnectionUI();showToast('Déconnecté du serveur','error');
+    stomp.onDisconnect=()=>{
+      const wasSaving=configSavePending;
+      state.connected=false;state.seeding=false;state.config=null;
+      savedRevision=null;
+      setConfigSavePending(false);updateConnectionUI();
+      showToast(wasSaving?'Connexion perdue avant la confirmation de la sauvegarde.':'Déconnecté du serveur','error');
       addHistoryEntry('error','Déconnexion','Connexion perdue');
       if(reconnectTimer)clearTimeout(reconnectTimer);
       if(!awaitingAuth)reconnectTimer=setTimeout(()=>{reconnectTimer=null;if(!state.connected)connect();},8000);
@@ -452,15 +489,42 @@
   }
 
   // ===== Message Handler =====
-  function handleMessage(msg){
+  function handleInitialMessages(messages) {
+    if (Array.isArray(messages)) {
+      state.torrents = {};
+      state.announcers = {};
+      state.pausedTorrents = {};
+      speedHistory.length = 0;
+    }
+    try {
+      for (const message of Array.isArray(messages) ? messages : [messages]) {
+        handleMessage(message, {initial: true});
+      }
+    } finally {
+      updateTorrentFileTable();
+    }
+  }
+
+  function handleMessage(msg, {initial = false} = {}){
     if(!msg||!msg.type)return; const type=msg.type,p=msg.payload;
+    const wasSeeding=state.seeding;
     switch(type){
       case 'CONFIG_HAS_BEEN_LOADED': case 'CONFIG_IS_IN_DIRTY_STATE':
-        state.config=p.config||p; updateConfigUI();
-        if(configSavePending){configSavePending=false;showToast('Configuration sauvegardée','success');} break;
+        receiveConfigSnapshot(p); break;
+      case 'CONFIG_SAVED':
+        if(configSavePending){
+          configSavePending=false;
+          loadSavedConfig();
+          showToast('Configuration sauvegardée','success');
+        }
+        break;
+      case 'CONFIG_SAVE_CONFLICT':
+        configSavePending=false;
+        receiveConfigSnapshot(p);
+        break;
       case 'LIST_OF_CLIENT_FILES': state.clientFiles=p.clients||[]; updateClientSelect(); break;
-      case 'GLOBAL_SEED_STARTED': state.seeding=true; state.client=p.client; startUploadAccumulator(); updateConnectionUI();
-        // Pre-fill ONLY on fresh start (not on init replay where announcers already exist)
+      case 'GLOBAL_SEED_STARTED': state.seeding=true; state.client=p.client; updateConnectionUI();
+        // Show active torrents while waiting for their individual announcements.
         if(Object.keys(state.announcers).length===0){
           const activeHashes=Array.isArray(p.activeInfoHashes)?new Set(p.activeInfoHashes.map(hashToString)):new Set();
           Object.entries(state.torrents).filter(([hash])=>activeHashes.has(hash)).forEach(([hash,t])=>{
@@ -468,21 +532,42 @@
           });
         }
         updateDashboard();
-        addHistoryEntry('success','Seeding démarré','Client: '+p.client);
-        notifyDesktop('DOAL', 'Seeding démarré'); break;
-      case 'GLOBAL_SEED_STOPPED': state.seeding=false; state.client=null; state.announcers={}; state.speeds={}; state.pausedTorrents={};
-        stopUploadAccumulator(); updateConnectionUI(); updateDashboard();
-        addHistoryEntry('info','Seeding arrêté','Tous les torrents stoppés');
-        notifyDesktop('DOAL', 'Seeding arrêté'); break;
+        if(!initial && !wasSeeding){
+          addHistoryEntry('success','Seeding démarré','Client: '+p.client);
+          notifyDesktop('DOAL', 'Seeding démarré');
+        }
+        break;
+      case 'GLOBAL_SEED_STOPPED': state.seeding=false; state.client=null; state.announcers={}; state.speeds={}; state.torrentUploaded={}; state.pausedTorrents={};
+        state.totalUploaded=0;
+        speedHistory.length=0;
+        updateConnectionUI(); updateDashboard(); drawSpeedChart(); setTrackerStats([]);
+        if(!initial && wasSeeding){
+          addHistoryEntry('info','Seeding arrêté','Tous les torrents stoppés');
+          notifyDesktop('DOAL', 'Seeding arrêté');
+        }
+        break;
+      case 'GLOBAL_SEED_START_FAILED':
+        showToast('Impossible de démarrer le seeding. Consulte le journal de DOAL.','error');
+        addHistoryEntry('error','Démarrage impossible','Consulte le journal de DOAL.'); break;
       case 'TORRENT_FILE_ADDED':
         const addKey=hashToString(p.infoHash);
         state.torrents[addKey]={name:p.name,size:p.size,displayHash:addKey,rawHash:hashToRaw(p.infoHash)};
-        updateTorrentFileTable(); break;
-      case 'TORRENT_FILE_DELETED': { const deletedHash=hashToString(p.infoHash); delete state.torrents[deletedHash]; delete state.announcers[deletedHash]; delete state.speeds[deletedHash]; delete state.pausedTorrents[deletedHash]; updateTorrentFileTable(); updateDashboard(); break; }
+        if(!initial) {
+          updateTorrentFileTable();
+          showToast('Torrent chargé : ' + p.name, 'success');
+        }
+        break;
+      case 'TORRENT_FILE_DELETED': {
+        const deletedHash=hashToString(p.infoHash);
+        delete state.torrents[deletedHash]; delete state.announcers[deletedHash]; delete state.speeds[deletedHash]; delete state.pausedTorrents[deletedHash];
+        if(!initial) updateTorrentFileTable();
+        updateDashboard(); break;
+      }
       case 'FAILED_TO_ADD_TORRENT_FILE': showToast('Erreur: '+p.error,'error'); notifyDesktop('DOAL', 'Erreur ajout torrent'); break;
       case 'SUCCESSFULLY_ANNOUNCE':
         const ah=hashToString(p.infoHash); state.announcers[ah]=p; updateDashboard();
-        addHistoryEntry('success','Annonce réussie',(state.torrents[ah]?.name||ah.substring(0,12))+' S:'+p.lastKnownSeeders+' L:'+p.lastKnownLeechers); break;
+        if(!initial) addHistoryEntry('success','Annonce réussie',(state.torrents[ah]?.name||ah.substring(0,12))+' S:'+p.lastKnownSeeders+' L:'+p.lastKnownLeechers);
+        break;
       case 'WILL_ANNOUNCE': addHistoryEntry('info','Annonce en cours...',state.torrents[hashToString(p.infoHash)]?.name||''); break;
       case 'FAILED_TO_ANNOUNCE': addHistoryEntry('error','Échec d\'annonce',(state.torrents[hashToString(p.infoHash)]?.name||'')+' - '+p.errMessage); break;
       case 'TOO_MANY_ANNOUNCES_FAILED': delete state.announcers[hashToString(p.infoHash)]; updateDashboard();
@@ -490,17 +575,21 @@
         notifyDesktop('DOAL', 'Torrent retiré: ' + (state.torrents[hashToString(p.infoHash)]?.name || '')); break;
       case 'SEEDING_SPEED_HAS_CHANGED':
         state.speeds={}; state.torrentUploaded={}; (p.speeds||[]).forEach(s=>{state.speeds[hashToString(s.infoHash)]=s.bytesPerSecond; state.torrentUploaded[hashToString(s.infoHash)]=s.uploaded||0;});
-        if(p.totalUploaded!=null&&p.totalUploaded>0)state.totalUploaded=p.totalUploaded;
+        if(Number.isFinite(p.totalUploaded) && p.totalUploaded>=0)state.totalUploaded=p.totalUploaded;
         refreshLiveDisplay(); break;
-      case 'INVALID_CONFIG': configSavePending=false; showToast('Config invalide: '+(typeof p==='string'?p:(p?.error||'erreur inconnue')),'error'); break;
+      case 'INVALID_CONFIG':
+        if(configSavePending){
+          configSavePending=false;
+          loadSavedConfig();
+          showToast('Réglages non appliqués. '+(p?.error||''),'error');
+        }
+        break;
       case 'TORRENT_PAUSED': { const ph=hashToString(p.infoHash); state.pausedTorrents[ph]=true; delete state.speeds[ph]; if(!state.announcers[ph]&&state.torrents[ph]){const t=state.torrents[ph];state.announcers[ph]={infoHash:ph,torrentName:t.name,torrentSize:t.size,lastKnownSeeders:'-',lastKnownLeechers:'-',lastKnownInterval:1800,lastAnnouncedAt:null,requestEvent:'PAUSED'};} updateDashboard(); break; }
       case 'TORRENT_RESUMED': { const rh=hashToString(p.infoHash); delete state.pausedTorrents[rh]; updateDashboard(); break; }
       case 'TORRENT_SLOT_ACTIVATED': { const sh=hashToString(p.infoHash); state.announcers[sh]={infoHash:sh,torrentName:p.name,torrentSize:p.size,lastKnownSeeders:'-',lastKnownLeechers:'-',lastKnownInterval:1800,lastAnnouncedAt:null,requestEvent:'STARTED'}; updateDashboard(); break; }
       case 'TORRENT_SLOT_DEACTIVATED': { const sh=hashToString(p.infoHash); delete state.announcers[sh]; delete state.speeds[sh]; updateDashboard(); break; }
       case 'TRACKER_STATS':
-        state.trackerStats={};
-        (p.trackers||[]).forEach(t=>{state.trackerStats[t.domain]={totalUploaded:t.totalUploaded,torrentCount:t.torrentCount,paused:t.paused};});
-        updateTrackerStatsTable(); break;
+        setTrackerStats(p.trackers||[]); break;
     }
   }
 
@@ -511,10 +600,37 @@
   function startSeeding(){if(stomp&&stomp.connected)stomp.send('/doal/global/start','');}
   function stopSeeding(){if(stomp&&stomp.connected)stomp.send('/doal/global/stop','');}
   function numericValue(id,fallback){const value=Number(document.getElementById(id).value);return Number.isFinite(value)?value:fallback;}
+  function markConfigEdited(){
+    if(savedRevision && !draftRevision)draftRevision=savedRevision;
+  }
+  function receiveConfigSnapshot(snapshot){
+    state.config=snapshot.config;
+    savedRevision=snapshot.revision;
+    if(!draftRevision && !configSavePending)updateConfigUI();
+    updateConfigSaveButton();
+  }
+  function loadSavedConfig(){
+    if(!state.config || !savedRevision)return;
+    draftRevision=null;
+    updateConfigUI();
+    updateConfigSaveButton();
+  }
+  function updateConfigSaveButton(){
+    const unavailable=!state.connected||!state.config||!savedRevision||configSavePending;
+    const conflict=Boolean(draftRevision && savedRevision && draftRevision!==savedRevision);
+    document.getElementById('configConflict').hidden=!conflict||configSavePending;
+    document.getElementById('configFields').disabled=unavailable;
+    document.getElementById('btnSaveConfig').disabled=unavailable||conflict;
+  }
+  function setConfigSavePending(pending){
+    configSavePending=pending;
+    updateConfigSaveButton();
+  }
   function saveConfig(){
-    if(!stomp||!stomp.connected){showToast('Non connecté','error');return;}
-    configSavePending=true;
-    stomp.send('/doal/config/save',JSON.stringify({
+    if(!stomp?.connected||!state.config||!savedRevision||configSavePending)return;
+    if(draftRevision && draftRevision!==savedRevision)return;
+    const payload=JSON.stringify({
+      baseRevision:draftRevision||savedRevision,
       minUploadRate:numericValue('cfgMinUpload',0),
       maxUploadRate:numericValue('cfgMaxUpload',0),
       simultaneousSeed:numericValue('cfgSimultaneous',1),
@@ -542,7 +658,17 @@
       labSybilPeers:numericValue('cfgLabSybilPeers',0),
       enablePieceProxy:document.getElementById('cfgPieceProxy').checked,
       allowPrivateNetworks:document.getElementById('cfgPrivateNetworks').checked
-    }));
+    });
+    try {
+      if(!stomp.send('/doal/config/save',payload)){
+        showToast('Impossible d’envoyer la configuration.','error');
+        return;
+      }
+      markConfigEdited();
+      setConfigSavePending(true);
+    } catch {
+      showToast('Impossible d’envoyer la configuration.','error');
+    }
   }
   function deleteTorrent(hash){if(stomp&&stomp.connected)stomp.send('/doal/torrents/delete',JSON.stringify(hash));}
   function pauseTorrent(hash){if(stomp&&stomp.connected)stomp.send('/doal/torrents/pause',JSON.stringify({infoHash:hash}));}
@@ -557,20 +683,38 @@
     dz.addEventListener('dragover',(e)=>{e.preventDefault();dz.classList.add('dragover');});
     dz.addEventListener('dragleave',()=>dz.classList.remove('dragover'));
     dz.addEventListener('drop',(e)=>{e.preventDefault();dz.classList.remove('dragover');handleFiles(e.dataTransfer.files);});
-    fi.addEventListener('change',(e)=>handleFiles(e.target.files));
-  }
-  function handleFiles(files){
-    Array.from(files).forEach(file=>{
-      if(!file.name.endsWith('.torrent')){showToast('Format invalide: '+file.name,'error');return;}
-      const r=new FileReader();
-      r.onload=(e)=>{
-        const bytes=new Uint8Array(e.target.result);let bin='';
-        for(let i=0;i<bytes.length;i++)bin+=String.fromCharCode(bytes[i]);
-        const b64=btoa(bin);
-        stomp.send('/doal/torrents/upload',JSON.stringify({fileName:file.name,b64String:b64}));
-        showToast('Torrent envoyé: '+file.name,'info');};
-      r.readAsArrayBuffer(file);
+    fi.addEventListener('change', event => {
+      handleFiles(event.target.files);
+      event.target.value = '';
     });
+  }
+  function handleFiles(files) {
+    if (!stomp?.connected) {
+      showToast('Connecte-toi à DOAL pour importer des torrents.', 'error');
+      return;
+    }
+    const sizeError = 'Le fichier dépasse la taille permise pour l’import web.';
+    for (const file of files) {
+      if (!file.name.toLowerCase().endsWith('.torrent')) {
+        showToast('Sélectionne un fichier .torrent.', 'error');
+        continue;
+      }
+      if (file.size > MAX_STOMP_FRAME_BYTES * 3 / 4) {
+        showToast(sizeError, 'error');
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (!stomp?.connected) {
+          showToast('La connexion à DOAL a été perdue pendant l’import.', 'error');
+          return;
+        }
+        const body = JSON.stringify({fileName:file.name,b64String:reader.result});
+        if (!stomp.send('/doal/torrents/upload', body)) showToast(sizeError, 'error');
+      };
+      reader.onerror = () => showToast('Le fichier n’a pas pu être lu.', 'error');
+      reader.readAsDataURL(file);
+    }
   }
 
   // ===== UI Updates =====
@@ -639,14 +783,26 @@
     });
     lucide.createIcons();
   }
+  function setTrackerStats(entries) {
+    const previous = state.trackerStats;
+    if (entries.length === previous.length && entries.every((entry, index) => {
+      const row = previous[index];
+      return entry.domain === row.domain && entry.totalUploaded === row.totalUploaded &&
+        (entry.torrentCount ?? entry.torrents) === (row.torrentCount ?? row.torrents) &&
+        entry.multiTrackerCount === row.multiTrackerCount && entry.paused === row.paused;
+    })) return;
+    state.trackerStats = entries;
+    updateTrackerStatsTable();
+  }
+
   function updateTrackerStatsTable(){
     const tbody=document.getElementById('trackerStatsBody');
-    const entries=Object.entries(state.trackerStats);
+    const entries=state.trackerStats;
     if(entries.length===0){tbody.innerHTML='<tr><td colspan="4"><div class="text-center py-8 text-muted-foreground"><i data-lucide="bar-chart-2" class="w-8 h-8 mx-auto mb-2 opacity-40"></i><p class="text-sm">Aucune donnée tracker</p></div></td></tr>';lucide.createIcons();return;}
-    const trackerEntries=entries;
-    tbody.innerHTML=entries.map(([domain,stats],idx)=>{
-      const totalUp=formatSize(stats.totalUploaded||0);
+    tbody.innerHTML=entries.map((stats,idx)=>{
+      const domain=stats.domain;
       const count=stats.torrentCount||stats.torrents||0;
+      const totalUp=count>(stats.multiTrackerCount||0)?formatSize(stats.totalUploaded||0):'—';
       const paused=!!stats.paused;
       const actionLabel=paused?'Reprendre':'Suspendre';
       const actionIcon=paused?'play':'pause';
@@ -660,8 +816,8 @@
     tbody.querySelectorAll('.btn-pause-tracker').forEach(btn=>{
       btn.addEventListener('click',()=>{
         const i=parseInt(btn.dataset.idx);
-        const [domain,stats]=trackerEntries[i];
-        if(stats.paused)resumeTracker(domain);else pauseTracker(domain);
+        const stats=entries[i];
+        if(stats.paused)resumeTracker(stats.domain);else pauseTracker(stats.domain);
       });
     });
     lucide.createIcons();
@@ -700,15 +856,15 @@
     document.getElementById('cfgMaxFailures').value=c.maxAnnounceFailures!=null?c.maxAnnounceFailures:5;
     document.getElementById('cfgDHTBootstrap').value=(c.dhtBootstrapNodes||[]).join(', ');
     document.getElementById('cfgLabSybilRing').checked=c.enableLabSybilRing||false;
-    document.getElementById('cfgLabSybilPeers').value=c.labSybilPeers||4;
+    document.getElementById('cfgLabSybilPeers').value=c.labSybilPeers??0;
     document.getElementById('cfgPieceProxy').checked=c.enablePieceProxy||false;
     document.getElementById('cfgPrivateNetworks').checked=c.allowPrivateNetworks||false;
-    if(c.client){const sel=document.getElementById('cfgClient');if(sel.querySelector('option[value="'+c.client+'"]'))sel.value=c.client;}
+    if(state.clientFiles.includes(c.client)) document.getElementById('cfgClient').value=c.client;
   }
   function updateClientSelect(){
     const sel=document.getElementById('cfgClient'),cur=sel.value;
     sel.innerHTML=state.clientFiles.map(f=>'<option value="'+escapeHtml(f)+'">'+escapeHtml(f.replace('.client',''))+'</option>').join('');
-    if(cur&&sel.querySelector('option[value="'+cur+'"]'))sel.value=cur;else if(state.config?.client)sel.value=state.config.client;
+    if(state.clientFiles.includes(cur))sel.value=cur;else if(state.config?.client)sel.value=state.config.client;
   }
 
   // ===== History =====
@@ -721,18 +877,152 @@
     c.innerHTML=state.history.map(entry=>`<div class="flex items-start gap-3 rounded-lg border border-border/50 border-l-[3px] ${colors[entry.level]||colors.info} px-4 py-3 text-sm transition-all hover:border-border"><i data-lucide="${icons[entry.level]||'info'}" class="w-4 h-4 mt-0.5 shrink-0 ${iconColors[entry.level]||'text-muted-foreground'}"></i><span class="text-[11px] text-muted-foreground font-mono whitespace-nowrap mt-0.5 tabular-nums">${escapeHtml(entry.time)}</span><div class="flex-1 min-w-0"><p class="font-medium text-sm">${escapeHtml(entry.title)}</p><p class="text-xs text-muted-foreground mt-0.5 truncate">${escapeHtml(entry.detail||'')}</p></div></div>`).join('');
     lucide.createIcons();
   }
-  function addHistoryEntry(level,title,detail){state.history.unshift({level:String(level),title:String(title),detail:String(detail||''),time:new Date().toLocaleTimeString('fr-FR')});state.history=state.history.slice(0,50);renderHistory();try{sessionStorage.setItem('doalHistory',JSON.stringify(state.history));}catch(ex){sessionStorage.removeItem('doalHistory');}}
-  function clearHistory(){state.history=[];renderHistory();sessionStorage.removeItem('doalHistory');}
+  function syncSavedHistory() {
+    try {
+      if (keepHistory && state.history.length) {
+        sessionStorage.setItem('doalHistory', JSON.stringify(state.history));
+      } else {
+        sessionStorage.removeItem('doalHistory');
+      }
+    } catch {
+      // The live history is available even when storage is blocked or full.
+    }
+  }
+
+  function setupHistory() {
+    const setting = document.getElementById('keepHistory');
+    try {
+      keepHistory = localStorage.getItem('doalKeepHistory') !== 'off';
+      if (keepHistory) {
+        const saved = JSON.parse(sessionStorage.getItem('doalHistory') || '[]');
+        if (Array.isArray(saved)) {
+          state.history = saved.slice(0,50).filter(entry => entry && typeof entry.title === 'string' &&
+            typeof entry.detail === 'string' && typeof entry.time === 'string' && typeof entry.level === 'string');
+        }
+      }
+    } catch {
+      // Start with the in-memory history if stored data cannot be read.
+    }
+    setting.checked = keepHistory;
+    syncSavedHistory();
+    setting.addEventListener('change', () => {
+      keepHistory = setting.checked;
+      try {
+        localStorage.setItem('doalKeepHistory', keepHistory ? 'on' : 'off');
+      } catch {
+        // The setting still applies to the current page.
+      }
+      syncSavedHistory();
+    });
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== localStorage || event.key !== 'doalKeepHistory') return;
+      keepHistory = setting.checked = event.newValue !== 'off';
+      syncSavedHistory();
+    });
+    document.getElementById('exportDiagnosticButton').addEventListener('click', exportDiagnostic);
+  }
+
+  function addHistoryEntry(level,title,detail) {
+    state.history.unshift({level:String(level),title:String(title),detail:String(detail||''),time:new Date().toLocaleTimeString('fr-FR')});
+    state.history.length = Math.min(state.history.length, 50);
+    if (document.getElementById('tab-history').classList.contains('active')) renderHistory();
+    syncSavedHistory();
+  }
+
+  function clearHistory() {
+    state.history = [];
+    renderHistory();
+    syncSavedHistory();
+  }
+
+  function exportDiagnostic() {
+    // Use only counters and flags. Never copy raw history text or configuration.
+    const recentEvents = {success:0, info:0, warning:0, error:0};
+    for (const entry of state.history) {
+      if (Object.hasOwn(recentEvents, entry.level)) recentEvents[entry.level]++;
+    }
+    const diagnostic = {
+      schemaVersion: 1,
+      application: 'DOAL',
+      connected: state.connected,
+      engineRunning: state.seeding,
+      loadedTorrents: Object.keys(state.torrents).length,
+      recentEvents,
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(diagnostic, null, 2) + '\n'], {type:'application/json'}));
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = 'doal-diagnostic.json';
+    document.body.appendChild(download);
+    try {
+      download.click();
+    } finally {
+      download.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
 
   // ===== Navigation =====
   function activateTab(tab){
     document.querySelectorAll('.nav-tab').forEach(t=>{const active=t===tab;t.classList.toggle('active',active);t.setAttribute('aria-selected',String(active));t.tabIndex=active?0:-1;});
     document.querySelectorAll('.tab-content').forEach(panel=>panel.classList.toggle('active',panel.id==='tab-'+tab.dataset.tab));
+    if (tab.dataset.tab === 'dashboard') drawSpeedChart();
+    if (tab.dataset.tab === 'history') renderHistory();
   }
-  document.querySelectorAll('.nav-tab').forEach(tab=>{
-    tab.addEventListener('click',()=>activateTab(tab));
-    tab.addEventListener('keydown',event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const tabs=[...document.querySelectorAll('.nav-tab')],current=tabs.indexOf(tab);let next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;activateTab(tabs[next]);tabs[next].focus();});
-  });
+
+  function setupTabNavigation() {
+    const tabs = [...document.querySelectorAll('.nav-tab')];
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => activateTab(tab));
+      tab.addEventListener('keydown', event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const direction = event.key === 'ArrowRight' ? 1 : -1;
+        let target = tabs[(index + direction + tabs.length) % tabs.length];
+        if (event.key === 'Home') target = tabs[0];
+        if (event.key === 'End') target = tabs.at(-1);
+        activateTab(target);
+        target.focus();
+      });
+    });
+    setupTabSwipe(tabs, document.getElementById('dashboard-content'));
+  }
+
+  function setupTabSwipe(tabs, content) {
+    const excludedTargets = 'a, button, input, select, textarea, label, [contenteditable], .overflow-x-auto';
+    const minimumDistance = 64;
+    const edgeInset = 24;
+    let start = null;
+
+    document.addEventListener('touchstart', event => {
+      start = null;
+      if (event.touches.length !== 1 || !(event.target instanceof Element) ||
+          !content.contains(event.target) || event.target.closest(excludedTargets)) return;
+      const touch = event.touches[0];
+      if (touch.clientX < edgeInset || touch.clientX > document.documentElement.clientWidth - edgeInset) return;
+      start = {id: touch.identifier, x: touch.clientX, y: touch.clientY, scrollY: window.scrollY};
+    }, {passive: true});
+
+    document.addEventListener('touchcancel', () => { start = null; }, {passive: true});
+    document.addEventListener('touchend', event => {
+      const origin = start;
+      start = null;
+      if (!origin || event.touches.length > 0 || Math.abs(window.scrollY - origin.scrollY) > 4) return;
+      const touch = Array.from(event.changedTouches).find(point => point.identifier === origin.id);
+      if (!touch) return;
+      const dx = touch.clientX - origin.x;
+      const dy = touch.clientY - origin.y;
+      if (Math.abs(dx) < minimumDistance || Math.abs(dx) < 1.5 * Math.abs(dy)) return;
+
+      const currentIndex = tabs.findIndex(tab => tab.getAttribute('aria-selected') === 'true');
+      const target = tabs[currentIndex + (dx < 0 ? 1 : -1)];
+      if (currentIndex < 0 || !target) return;
+      const focus = document.activeElement;
+      activateTab(target);
+      if (content.contains(focus) || tabs.includes(focus)) target.focus({preventScroll: true});
+      window.scrollTo(0, 0);
+    }, {passive: true});
+  }
 
   // ===== Toast & Modal =====
   function showToast(msg,type){const c=document.getElementById('toastContainer'),t=document.createElement('div');t.className='toast '+(type||'info');t.textContent=msg;c.appendChild(t);setTimeout(()=>{t.style.opacity='0';setTimeout(()=>t.remove(),300);},4000);}
@@ -741,7 +1031,10 @@
   // ===== Helpers =====
   function formatSize(b){if(!b)return '0 B';const u=['B','KB','MB','GB','TB'];const i=Math.floor(Math.log(b)/Math.log(1024));return(b/Math.pow(1024,i)).toFixed(i===0?0:1)+' '+u[i];}
   function formatTime(dt){if(!dt)return '-';try{const d=new Date(dt);return isNaN(d.getTime())?dt:d.toLocaleTimeString('fr-FR');}catch(e){return dt;}}
-  function escapeHtml(s){if(!s)return '';const d=document.createElement('div');d.textContent=String(s);return d.innerHTML;}
+  const htmlEntities = {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'};
+  function escapeHtml(value) {
+    return value ? String(value).replace(/[&<>"']/g, character => htmlEntities[character]) : '';
+  }
 
   // ===== Speed Chart =====
   const speedHistory = [];
@@ -756,6 +1049,7 @@
     const canvas=document.getElementById('speedChart');
     if(!canvas)return;
     const box=canvas.parentElement.getBoundingClientRect(),ratio=window.devicePixelRatio||1;
+    if (box.width <= 0 || box.height <= 0) return;
     const width=Math.max(1,Math.floor(box.width)),height=Math.max(1,Math.floor(box.height));
     const backingWidth=Math.max(1,Math.round(width*ratio)),backingHeight=Math.max(1,Math.round(height*ratio));
     if(canvas.width!==backingWidth||canvas.height!==backingHeight){canvas.width=backingWidth;canvas.height=backingHeight;}
@@ -798,12 +1092,17 @@
 
   // ===== Init =====
   window.addEventListener('DOMContentLoaded',()=>{
-    lucide.createIcons(); setupDropzone(); setupAuthentication(); setupAccessibility();
+    const configFields=document.getElementById('configFields');
+    configFields.addEventListener('input',markConfigEdited);
+    configFields.addEventListener('change',markConfigEdited);
+    lucide.createIcons(); setupDropzone(); setupAuthentication(); setupAccessibility(); setupTabNavigation();
     initSpeedChart();
-    const savedTheme = localStorage.getItem('doalTheme');
-    if (savedTheme === 'light') { document.documentElement.classList.remove('dark'); }
-    const savedHistory=sessionStorage.getItem('doalHistory');
-    if(savedHistory){try{const parsed=JSON.parse(savedHistory);if(Array.isArray(parsed))state.history=parsed.slice(0,50).filter(entry=>entry&&typeof entry.title==='string'&&typeof entry.detail==='string'&&typeof entry.time==='string'&&typeof entry.level==='string');}catch(error){sessionStorage.removeItem('doalHistory');}renderHistory();}
+    try {
+      if (localStorage.getItem('doalTheme') === 'light') document.documentElement.classList.remove('dark');
+    } catch {
+      // Keep the default theme when browser storage is unavailable.
+    }
+    setupHistory();
     // Auto-connect to the same server that serves this page
     connect();
   });

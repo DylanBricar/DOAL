@@ -40,22 +40,31 @@ func ParseFile(path string) (*Torrent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("torrent: reading %q: %w", path, err)
 	}
+	t, err := parseMetainfo(data)
+	if err != nil {
+		return nil, fmt.Errorf("torrent: parsing %q: %w", path, err)
+	}
+	t.FilePath = path
+	return t, nil
+}
+
+func parseMetainfo(data []byte) (*Torrent, error) {
 	if len(data) > maxTorrentFileSize {
-		return nil, fmt.Errorf("torrent: %q exceeds %d bytes", path, maxTorrentFileSize)
+		return nil, fmt.Errorf("metadata exceeds %d bytes", maxTorrentFileSize)
 	}
 
 	dict, infoRaw, infoBytes, end, err := decodeTorrentMetainfo(data)
 	if err != nil {
-		return nil, fmt.Errorf("torrent: decoding bencode in %q: %w", path, err)
+		return nil, fmt.Errorf("decoding bencode: %w", err)
 	}
 	if end != len(data) {
-		return nil, fmt.Errorf("torrent: trailing data at offset %d in %q", end, path)
+		return nil, fmt.Errorf("trailing data at offset %d", end)
 	}
 	infoHash := sha1.Sum(infoBytes)
 
 	infoDict, ok := infoRaw.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("torrent: info value is not a dictionary in %q", path)
+		return nil, fmt.Errorf("info value is not a dictionary")
 	}
 
 	name := stringField(infoDict, "name")
@@ -65,20 +74,20 @@ func ParseFile(path string) (*Torrent, error) {
 	pieceLength := intField(infoDict, "piece length")
 	announceURLs := extractAnnounceURLs(dict)
 	if name == "" {
-		return nil, fmt.Errorf("torrent: info name is empty in %q", path)
+		return nil, fmt.Errorf("info name is empty")
 	}
 	if size <= 0 {
-		return nil, fmt.Errorf("torrent: info size must be positive in %q", path)
+		return nil, fmt.Errorf("info size must be positive")
 	}
 	if pieceLength <= 0 {
-		return nil, fmt.Errorf("torrent: piece length must be positive in %q", path)
+		return nil, fmt.Errorf("piece length must be positive")
 	}
 	if len(pieces) == 0 || len(pieces)%sha1.Size != 0 {
-		return nil, fmt.Errorf("torrent: pieces length must be a positive multiple of %d in %q", sha1.Size, path)
+		return nil, fmt.Errorf("pieces length must be a positive multiple of %d", sha1.Size)
 	}
-	expectedPieceCount := int((size + pieceLength - 1) / pieceLength)
-	if pieceCount != expectedPieceCount {
-		return nil, fmt.Errorf("torrent: piece count %d does not match size and piece length (want %d) in %q", pieceCount, expectedPieceCount, path)
+	expectedPieceCount := 1 + (size-1)/pieceLength
+	if int64(pieceCount) != expectedPieceCount {
+		return nil, fmt.Errorf("piece count %d does not match size and piece length (want %d)", pieceCount, expectedPieceCount)
 	}
 
 	// Extract individual piece hashes (20 bytes each)
@@ -99,7 +108,6 @@ func ParseFile(path string) (*Torrent, error) {
 		PieceHashes:  pieceHashes,
 		InfoBytes:    infoBytes,
 		AnnounceURLs: announceURLs,
-		FilePath:     path,
 	}
 
 	return t, nil

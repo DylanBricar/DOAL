@@ -1,7 +1,9 @@
 package web
 
 import (
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"doal/config"
@@ -20,9 +22,11 @@ type mockEngine struct {
 	totalUploaded  int64
 	uploaded       map[string]int64
 	paused         map[string]bool
-	trackerStats   map[string]int64
+	trackerStats   []TrackerStats
 	savedConfig    *config.Config
+	saveErr        error
 	startCalled    bool
+	startErr       error
 	stopCalled     bool
 	pausedHashes   []string
 	resumedHashes  []string
@@ -30,6 +34,9 @@ type mockEngine struct {
 
 func (m *mockEngine) Start() error {
 	m.startCalled = true
+	if m.startErr != nil {
+		return m.startErr
+	}
 	m.seeding = true
 	return nil
 }
@@ -37,17 +44,24 @@ func (m *mockEngine) Stop() {
 	m.stopCalled = true
 	m.seeding = false
 }
-func (m *mockEngine) SaveConfig(cfg *config.Config) error {
+func (m *mockEngine) SaveConfig(cfg *config.Config, baseRevision string) error {
+	if baseRevision == "" || baseRevision != m.cfg.Revision {
+		return config.ErrConfigConflict
+	}
+	if m.saveErr != nil {
+		return m.saveErr
+	}
+	cfg.Revision = rand.Text()
 	m.savedConfig = cfg
 	m.cfg = cfg
 	return nil
 }
-func (m *mockEngine) GetConfig() *config.Config       { return m.cfg }
-func (m *mockEngine) GetClientFiles() []string        { return m.clientFiles }
-func (m *mockEngine) GetTorrents() []*torrent.Torrent { return m.torrents }
-func (m *mockEngine) IsSeeding() bool                 { return m.seeding }
-func (m *mockEngine) TorrentsDir() string             { return "/tmp" }
-func (m *mockEngine) GetActiveClient() string         { return m.activeClient }
+func (m *mockEngine) GetConfig() *config.Config          { return m.cfg }
+func (m *mockEngine) GetClientFiles() []string           { return m.clientFiles }
+func (m *mockEngine) GetTorrents() []*torrent.Torrent    { return m.torrents }
+func (m *mockEngine) IsSeeding() bool                    { return m.seeding }
+func (m *mockEngine) ImportTorrent(string, []byte) error { return nil }
+func (m *mockEngine) GetActiveClient() string            { return m.activeClient }
 func (m *mockEngine) GetSpeeds() (map[string]int64, int64, map[string]int64) {
 	return m.speeds, m.totalUploaded, m.uploaded
 }
@@ -63,15 +77,11 @@ func (m *mockEngine) GetPausedTorrents() map[string]bool {
 	return m.paused
 }
 func (m *mockEngine) GetActiveTorrentHashes() []string { return nil }
-func (m *mockEngine) GetTrackerStats() map[string]int64 {
-	if m.trackerStats == nil {
-		return map[string]int64{}
-	}
-	return m.trackerStats
-}
+func (m *mockEngine) GetTrackerStats() []TrackerStats  { return m.trackerStats }
 
 func validConfig() *config.Config {
 	return &config.Config{
+		Revision:         "initial",
 		MinUploadRate:    100,
 		MaxUploadRate:    200,
 		SimultaneousSeed: 1,
@@ -84,13 +94,12 @@ func validConfig() *config.Config {
 // setupHandlers returns a server with no real connections and its handlers.
 func setupHandlers() (*Server, *Handlers, *mockEngine) {
 	engine := &mockEngine{
-		cfg:          validConfig(),
-		clientFiles:  []string{"qbittorrent.client"},
-		torrents:     []*torrent.Torrent{},
-		speeds:       map[string]int64{},
-		uploaded:     map[string]int64{},
-		paused:       map[string]bool{},
-		trackerStats: map[string]int64{},
+		cfg:         validConfig(),
+		clientFiles: []string{"qbittorrent.client"},
+		torrents:    []*torrent.Torrent{},
+		speeds:      map[string]int64{},
+		uploaded:    map[string]int64{},
+		paused:      map[string]bool{},
 	}
 	srv := NewServer(0, "doal", "x", nil)
 	h := NewHandlers(srv, engine)
@@ -111,9 +120,61 @@ func TestNewHandlersWiresCallback(t *testing.T) {
 // TestHandleGlobalStart verifies that the engine Start is called.
 func TestHandleGlobalStart(t *testing.T) {
 	_, h, engine := setupHandlers()
-	h.handleGlobalStart()
+	h.handleGlobalStart("client")
 	if !engine.startCalled {
 		t.Error("engine.Start should have been called")
+	}
+}
+
+func TestHandleGlobalStartReportsFailureToRequester(t *testing.T) {
+	srv, h, engine := setupHandlers()
+	engine.startErr = errors.New("internal startup detail")
+	requester := &Client{
+		id:            "requester",
+		authenticated: true,
+		subscriptions: map[string]string{"global": DestGlobal},
+		outbound:      make(chan []byte, 1),
+	}
+	observer := &Client{
+		id:            "observer",
+		authenticated: true,
+		subscriptions: map[string]string{"global": DestGlobal},
+		outbound:      make(chan []byte, 1),
+	}
+	srv.addClient(requester)
+	srv.addClient(observer)
+
+	h.dispatch(requester.id, DestGlobalStart, []byte{})
+
+	select {
+	case raw := <-requester.outbound:
+		frame, err := parseFrame(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var message StompMessage
+		if err := json.Unmarshal(frame.body, &message); err != nil {
+			t.Fatal(err)
+		}
+		if message.Type != MsgGlobalSeedStartFailed || message.Payload != nil {
+			t.Fatalf("unexpected startup failure message: %+v", message)
+		}
+	default:
+		t.Fatal("requester did not receive a startup failure")
+	}
+	select {
+	case <-observer.outbound:
+		t.Fatal("startup failure was sent to another client")
+	default:
+	}
+}
+
+func TestDispatchSubscriptionDoesNotRunCommands(t *testing.T) {
+	_, h, engine := setupHandlers()
+	h.dispatch("client", DestGlobalStart, nil)
+	h.dispatch("client", DestGlobalStop, nil)
+	if engine.startCalled || engine.stopCalled {
+		t.Fatal("subscribing ran an engine command")
 	}
 }
 
@@ -129,7 +190,7 @@ func TestHandleGlobalStop(t *testing.T) {
 // TestHandleConfigSaveValid verifies that a valid config JSON payload persists.
 func TestHandleConfigSaveValid(t *testing.T) {
 	_, h, engine := setupHandlers()
-	payload := configSaveRequest{
+	payload := config.Config{
 		MinUploadRate:      50,
 		MaxUploadRate:      150,
 		SimultaneousSeed:   2,
@@ -141,11 +202,11 @@ func TestHandleConfigSaveValid(t *testing.T) {
 		LabSybilPeers:      4,
 		EnablePieceProxy:   true,
 	}
-	data, err := json.Marshal(payload)
+	data, err := json.Marshal(configSaveRequest{Config: payload, BaseRevision: engine.cfg.Revision})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	h.handleConfigSave(data)
+	h.handleConfigSave("client", data)
 	if engine.savedConfig == nil {
 		t.Fatal("engine.SaveConfig should have been called")
 	}
@@ -166,19 +227,95 @@ func TestHandleConfigSaveValid(t *testing.T) {
 	}
 }
 
+func TestConfigSaveAcknowledgesOnlyRequester(t *testing.T) {
+	srv, h, engine := setupHandlers()
+	subscribe := func(id string) *Client {
+		client := &Client{
+			id:            id,
+			authenticated: true,
+			subscriptions: map[string]string{"config": DestConfig},
+			outbound:      make(chan []byte, 4),
+		}
+		srv.addClient(client)
+		return client
+	}
+	requester, observer := subscribe("requester"), subscribe("observer")
+	expectMessage := func(client *Client, kind string) {
+		t.Helper()
+		select {
+		case raw := <-client.outbound:
+			frame, err := parseFrame(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var message StompMessage
+			if err := json.Unmarshal(frame.body, &message); err != nil {
+				t.Fatal(err)
+			}
+			if message.Type != kind {
+				t.Fatalf("client %s received %q, want %q", client.id, message.Type, kind)
+			}
+		default:
+			t.Fatalf("client %s did not receive %q", client.id, kind)
+		}
+	}
+
+	cfg := validConfig()
+	cfg.EnableSchedule = true
+	cfg.ScheduleEndHour = 7
+	data, err := json.Marshal(configSaveRequest{Config: *cfg, BaseRevision: engine.cfg.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.dispatch(requester.id, DestConfigSave, data)
+	expectMessage(requester, MsgConfigHasBeenLoaded)
+	expectMessage(requester, MsgConfigSaved)
+	expectMessage(observer, MsgConfigHasBeenLoaded)
+	if !engine.cfg.EnableSchedule {
+		t.Fatal("schedule setting was not saved")
+	}
+
+	winningRevision := engine.cfg.Revision
+	h.dispatch(observer.id, DestConfigSave, data)
+	expectMessage(observer, MsgConfigConflict)
+	if engine.cfg.Revision != winningRevision || len(requester.outbound) != 0 {
+		t.Fatal("stale save changed the configuration or notified the wrong client")
+	}
+	h.dispatch(observer.id, DestConfigSave, []byte("{}"))
+	expectMessage(observer, MsgInvalidConfig)
+	if engine.cfg.Revision != winningRevision {
+		t.Fatal("unversioned save changed the configuration")
+	}
+
+	engine.saveErr = config.ErrRequiresStoppedEngine
+	cfg.EnableSchedule = false
+	data, err = json.Marshal(configSaveRequest{Config: *cfg, BaseRevision: winningRevision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.dispatch(requester.id, DestConfigSave, data)
+	expectMessage(requester, MsgInvalidConfig)
+	if len(observer.outbound) != 0 || len(requester.outbound) != 0 {
+		t.Fatal("unexpected extra messages after configuration saves")
+	}
+	if !engine.cfg.EnableSchedule {
+		t.Fatal("rejected request changed the stored setting")
+	}
+}
+
 func TestHandleConfigSavePreservesWriteOnlyProxySecret(t *testing.T) {
 	_, h, engine := setupHandlers()
 	engine.cfg.ProxyEnabled = true
 	engine.cfg.ProxyType = "socks5"
 	engine.cfg.ProxyURL = "socks5://user:secret@127.0.0.1:1080"
-	payload := configSaveRequest{
+	payload := config.Config{
 		MinUploadRate: 100, MaxUploadRate: 200, SimultaneousSeed: 1,
 		Client: "test.client", SpeedModel: config.SpeedModelUniform,
 		PeerResponseMode: config.PeerResponseModeNone, ProxyEnabled: true,
 		ProxyType: "socks5", AllowPrivateNetworks: true,
 	}
-	data, _ := json.Marshal(payload)
-	h.handleConfigSave(data)
+	data, _ := json.Marshal(configSaveRequest{Config: payload, BaseRevision: engine.cfg.Revision})
+	h.handleConfigSave("client", data)
 	if engine.savedConfig == nil || engine.savedConfig.ProxyURL != "socks5://user:secret@127.0.0.1:1080" {
 		t.Fatalf("write-only proxy secret was not preserved: %+v", engine.savedConfig)
 	}
@@ -190,7 +327,7 @@ func TestHandleConfigSavePreservesWriteOnlyProxySecret(t *testing.T) {
 // TestHandleConfigSaveInvalidJSON verifies that malformed JSON does not call SaveConfig.
 func TestHandleConfigSaveInvalidJSON(t *testing.T) {
 	_, h, engine := setupHandlers()
-	h.handleConfigSave([]byte("{not valid json"))
+	h.handleConfigSave("client", []byte("{not valid json"))
 	if engine.savedConfig != nil {
 		t.Error("SaveConfig should NOT be called on invalid JSON")
 	}
@@ -200,7 +337,7 @@ func TestHandleConfigSaveInvalidJSON(t *testing.T) {
 func TestHandleConfigSaveInvalidValues(t *testing.T) {
 	_, h, engine := setupHandlers()
 	// maxUploadRate < minUploadRate is invalid.
-	payload := configSaveRequest{
+	payload := config.Config{
 		MinUploadRate:    500,
 		MaxUploadRate:    100,
 		SimultaneousSeed: 1,
@@ -208,8 +345,8 @@ func TestHandleConfigSaveInvalidValues(t *testing.T) {
 		SpeedModel:       config.SpeedModelUniform,
 		PeerResponseMode: config.PeerResponseModeNone,
 	}
-	data, _ := json.Marshal(payload)
-	h.handleConfigSave(data)
+	data, _ := json.Marshal(configSaveRequest{Config: payload, BaseRevision: engine.cfg.Revision})
+	h.handleConfigSave("client", data)
 	if engine.savedConfig != nil {
 		t.Error("SaveConfig should NOT be called when validation fails")
 	}
@@ -263,14 +400,14 @@ func TestHandleTorrentDeleteByHash(t *testing.T) {
 func TestHandleTorrentUploadBadBase64(t *testing.T) {
 	_, h, _ := setupHandlers()
 	data := []byte(`{"fileName":"test.torrent","b64String":"!!!notbase64!!!"}`)
-	h.handleTorrentUpload(data)
+	h.handleTorrentUpload("client", data)
 }
 
 // TestHandleTorrentUploadEmptyFields verifies that missing fileName/b64String is handled.
 func TestHandleTorrentUploadEmptyFields(t *testing.T) {
 	_, h, _ := setupHandlers()
 	data := []byte(`{"fileName":"","b64String":""}`)
-	h.handleTorrentUpload(data)
+	h.handleTorrentUpload("client", data)
 }
 
 // TestDispatchKnownDestinations verifies dispatch routes known destinations without panicking.

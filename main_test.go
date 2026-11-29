@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	"doal/config"
@@ -46,6 +48,45 @@ func TestGetConfigReturnsIndependentSnapshot(t *testing.T) {
 	}
 }
 
+func TestConcurrentConfigSavesOnlyPersistOneRevision(t *testing.T) {
+	original, err := config.Load("config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.Revision = "original"
+	engine := &Engine{cfg: original, confDir: t.TempDir()}
+	type result struct {
+		hour int
+		err  error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for _, hour := range []int{8, 9} {
+		draft := engine.GetConfig()
+		draft.ScheduleStartHour = hour
+		go func() {
+			<-start
+			results <- result{hour, engine.SaveConfig(draft, draft.Revision)}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || !errors.Is(second.err, config.ErrConfigConflict) {
+		t.Fatalf("expected one success and one conflict, got %v and %v", first.err, second.err)
+	}
+	current := engine.GetConfig()
+	onDisk, err := config.Load(filepath.Join(engine.confDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Revision == original.Revision || current.ScheduleStartHour != first.hour || onDisk.ScheduleStartHour != first.hour {
+		t.Fatal("persisted configuration does not match the winning revision")
+	}
+}
+
 func TestSelectExplicitResumeEvictionIsDeterministic(t *testing.T) {
 	t.Parallel()
 
@@ -81,13 +122,16 @@ func TestTorrentUsesTrackerMatchesAuthorityNotSubstring(t *testing.T) {
 		"https://tracker.example:8443/secret/announce",
 		"https://nottracker.example/announce",
 	}}
-	if !torrentUsesTracker(tor, "tracker.example:8443") {
+	if !tor.UsesTracker("tracker.example:8443") {
 		t.Fatal("exact tracker authority did not match")
 	}
-	if torrentUsesTracker(tor, "tracker.example") {
+	if !tor.UsesTracker("TRACKER.EXAMPLE.:8443") {
+		t.Fatal("equivalent authority did not match")
+	}
+	if tor.UsesTracker("tracker.example") {
 		t.Fatal("authority without configured port matched unexpectedly")
 	}
-	if torrentUsesTracker(tor, "example") {
+	if tor.UsesTracker("example") {
 		t.Fatal("tracker substring matched unexpectedly")
 	}
 }
