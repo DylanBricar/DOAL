@@ -1,6 +1,6 @@
 module doal
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/fsnotify/fsnotify v1.10.1
@@ -9,8 +9,8 @@ require (
 )
 
 require (
-	github.com/andybalholm/brotli v1.2.3 // indirect
-	github.com/klauspost/compress v1.19.2 // indirect
-	golang.org/x/crypto v0.55.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
+	github.com/andybalholm/brotli v1.3.0 // indirect
+	github.com/klauspost/compress v1.20.5 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )
