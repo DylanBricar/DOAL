@@ -38,3 +38,7 @@ coverage/
 
 # Frontend build dependencies
 node_modules/
+
+# Local agent settings and launcher staging
+.claude/settings.local.json
+doal.pending.exe
