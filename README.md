@@ -19,7 +19,7 @@ Download from [Releases](../../releases) — available for:
 
 ```bash
 git clone <this-repo>
-cd doal-go
+cd DOAL
 go build -trimpath -ldflags="-s -w" -o doal .
 ```
 
@@ -255,9 +255,9 @@ go build -trimpath -ldflags="-s -w" -o doal .
 ### Project structure
 
 ```
-doal-go/
+DOAL/
 ├── main.go                 # Engine, CLI, start/stop/pause/rotate
-├── config/config.go        # 22-field JSON config + validation
+├── config/config.go        # JSON config + validation
 ├── torrent/
 │   ├── parser.go           # Bencode parser, .torrent files
 │   └── watcher.go          # fsnotify file watcher
@@ -274,12 +274,13 @@ doal-go/
 │   ├── server.go           # BT handshake + bitfield + BEP10 + PEX
 │   └── piececache.go       # SHA-1 verified piece serving
 ├── dht/dht.go              # Minimal DHT node (BEP 5)
+├── networkpolicy/          # Outbound public/private destination policy
 ├── persistence/stats.go    # Upload stats file persistence
 └── web/
     ├── server.go            # HTTP + WebSocket server
     ├── stomp.go             # STOMP 1.2 protocol
     ├── handlers.go          # Message routing + broadcast
-    └── static/index.html    # Embedded frontend (Tailwind + Chart.js)
+    └── static/index.html    # Embedded frontend (Tailwind + Canvas chart)
 ```
 
 ---
